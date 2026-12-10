@@ -1,9 +1,10 @@
 <?php
 declare(strict_types=1);
 
-session_start();
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/engine/security.php';
 require_once __DIR__ . '/news/mucore_news.php';
+startSecureSession();
 
 $statusMessage = '';
 $errorMessage = '';
@@ -11,26 +12,54 @@ $errorMessage = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = (string)($_POST['action'] ?? 'create');
 
-    if ($action === 'create') {
-        $title = trim((string)($_POST['title'] ?? ''));
-        $content = trim((string)($_POST['content'] ?? ''));
-        if ($title === '' || $content === '') {
-            $errorMessage = 'El título y el contenido de la noticia son obligatorios.';
+    if ($action === 'login') {
+        requireValidCsrfToken();
+        if (authenticateAdmin(
+            trim((string)($_POST['username'] ?? '')),
+            (string)($_POST['password'] ?? ''),
+            $siteConfig
+        )) {
+            $statusMessage = 'Sesión iniciada.';
         } else {
-            createNewsItem($siteConfig, $_POST);
-            $statusMessage = 'Noticia publicada correctamente en el sistema estilo MuCore.';
+            $errorMessage = 'Usuario o contraseña incorrectos, o faltan credenciales de administrador.';
         }
-    } elseif ($action === 'delete') {
-        $id = trim((string)($_POST['id'] ?? ''));
-        if ($id !== '' && deleteNewsItem($siteConfig, $id)) {
-            $statusMessage = 'Noticia eliminada.';
-        } else {
-            $errorMessage = 'No se pudo eliminar la noticia.';
+    } elseif ($action === 'logout') {
+        requireValidCsrfToken();
+        $_SESSION = [];
+        session_regenerate_id(true);
+        $statusMessage = 'Sesión cerrada.';
+    } elseif (!isAdminAuthenticated()) {
+        http_response_code(401);
+        $errorMessage = 'Debes iniciar sesión para administrar las noticias.';
+    } else {
+        requireValidCsrfToken();
+        if ($action === 'create') {
+            $title = trim((string)($_POST['title'] ?? ''));
+            $content = trim((string)($_POST['content'] ?? ''));
+            if ($title === '' || $content === '') {
+                $errorMessage = 'El título y el contenido de la noticia son obligatorios.';
+            } else {
+                try {
+                    createNewsItem($siteConfig, array_merge($_POST, [
+                        'author' => (string)$siteConfig['admin_panel_user'],
+                    ]));
+                    $statusMessage = 'Noticia publicada correctamente en el sistema estilo MuCore.';
+                } catch (InvalidArgumentException $error) {
+                    $errorMessage = $error->getMessage();
+                }
+            }
+        } elseif ($action === 'delete') {
+            $id = trim((string)($_POST['id'] ?? ''));
+            if ($id !== '' && deleteNewsItem($siteConfig, $id)) {
+                $statusMessage = 'Noticia eliminada.';
+            } else {
+                $errorMessage = 'No se pudo eliminar la noticia.';
+            }
         }
     }
 }
 
-$newsList = loadNewsItems($siteConfig);
+$newsList = isAdminAuthenticated() ? loadNewsItems($siteConfig) : [];
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -70,10 +99,31 @@ $newsList = loadNewsItems($siteConfig);
         <div class="alert-err"><?= htmlspecialchars($errorMessage, ENT_QUOTES, 'UTF-8') ?></div>
     <?php endif; ?>
 
+    <?php if (!isAdminAuthenticated()): ?>
+    <div class="card">
+        <h2>Acceso de administración</h2>
+        <form method="post">
+            <input type="hidden" name="action" value="login">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') ?>">
+            <label for="username">Usuario</label>
+            <input id="username" type="text" name="username" autocomplete="username" required>
+            <label for="password">Contraseña</label>
+            <input id="password" type="password" name="password" autocomplete="current-password" required>
+            <button class="btn btn-primary" type="submit">Iniciar sesión</button>
+        </form>
+    </div>
+    <?php else: ?>
+    <form method="post" style="margin-bottom:16px;">
+        <input type="hidden" name="action" value="logout">
+        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') ?>">
+        <button class="btn" type="submit">Cerrar sesión</button>
+    </form>
+
     <div class="card">
         <h2>Publicar Nueva Noticia</h2>
         <form method="post">
             <input type="hidden" name="action" value="create">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') ?>">
             <div class="grid">
                 <div>
                     <label for="title">Título</label>
@@ -90,24 +140,20 @@ $newsList = loadNewsItems($siteConfig);
                 </div>
                 <div>
                     <label for="tag">Etiqueta / Prefijo</label>
-                    <input id="tag" type="text" name="tag" value="SEASON 12" placeholder="Ej: EVENTO, PATCH, PVP">
-                </div>
-                <div>
-                    <label for="author">Autor</label>
-                    <input id="author" type="text" name="author" value="Admin">
+                    <input id="tag" type="text" name="tag" value="SEASON 6 EPISODE 3" placeholder="Ej: EVENTO, PATCH, PVP">
                 </div>
             </div>
 
             <label for="summary">Resumen corto (opcional)</label>
             <input id="summary" type="text" name="summary" placeholder="Breve descripción mostrada en el listado">
 
-            <label for="content">Contenido (HTML permitido)</label>
+            <label for="content">Contenido (se permiten párrafos y formato básico)</label>
             <div class="toolbar">
                 <button type="button" onclick="wrapTag('<strong>', '</strong>')">Negrita</button>
                 <button type="button" onclick="wrapTag('<em>', '</em>')">Cursiva</button>
                 <button type="button" onclick="wrapTag('<p>', '</p>')">Párrafo</button>
                 <button type="button" onclick="wrapTag('<ul><li>', '</li></ul>')">Lista</button>
-                <button type="button" onclick="wrapTag('<span style="color:#facc15;">', '</span>')">Texto Dorado</button>
+                <button type="button" onclick="wrapTag('<blockquote>', '</blockquote>')">Cita</button>
             </div>
             <textarea id="content" name="content" required placeholder="Escribe los detalles de la noticia..."></textarea>
 
@@ -142,6 +188,7 @@ $newsList = loadNewsItems($siteConfig);
                     <td>
                         <form method="post" style="display:inline;" onsubmit="return confirm('¿Eliminar esta noticia?');">
                             <input type="hidden" name="action" value="delete">
+                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') ?>">
                             <input type="hidden" name="id" value="<?= htmlspecialchars((string)$row['id'], ENT_QUOTES, 'UTF-8') ?>">
                             <button class="btn btn-danger" type="submit">Eliminar</button>
                         </form>
@@ -151,6 +198,7 @@ $newsList = loadNewsItems($siteConfig);
             </tbody>
         </table>
     </div>
+    <?php endif; ?>
 </div>
 <script>
 function wrapTag(openTag, closeTag) {

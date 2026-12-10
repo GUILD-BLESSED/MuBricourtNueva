@@ -8,7 +8,7 @@ declare(strict_types=1);
 function sanitizeSqlIdentifier(string $identifier): ?string
 {
     $clean = trim($identifier);
-    if ($clean === '' || !preg_match('/^[a-zA-Z0-9_]+$/', $clean)) {
+    if ($clean === '' || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/', $clean)) {
         return null;
     }
     return $clean;
@@ -38,18 +38,13 @@ function getCoinEntryConfig(string $coinKey, array $muCoinsConfig): ?array
 
 function getAccountCoins(PDO $pdo, string $accountId, array $muCoinsConfig): array
 {
-    $result = [
-        'wcoins'        => 0,
-        'wpoints'       => 0,
-        'goblin_points' => 0,
-        'configured'    => [
-            'wcoins'        => false,
-            'wpoints'       => false,
-            'goblin_points' => false,
-        ],
-    ];
+    $result = ['configured' => []];
+    foreach (array_keys($muCoinsConfig) as $coinKey) {
+        $result[$coinKey] = 0;
+        $result['configured'][$coinKey] = false;
+    }
 
-    foreach (['wcoins', 'wpoints', 'goblin_points'] as $coinKey) {
+    foreach (array_keys($muCoinsConfig) as $coinKey) {
         $entry = getCoinEntryConfig($coinKey, $muCoinsConfig);
         if ($entry === null) {
             continue;
@@ -57,20 +52,11 @@ function getAccountCoins(PDO $pdo, string $accountId, array $muCoinsConfig): arr
 
         $result['configured'][$coinKey] = true;
         $sql = sprintf(
-            'SELECT TOP 1 [%s] AS balance FROM [%s] WHERE [%s] = :account',
-            $entry['amt_col'],
-            $entry['table'],
-            $entry['acc_col']
+            'SELECT TOP 1 %s AS balance FROM %s WHERE %s = :account',
+            quoteSqlIdentifier($entry['amt_col']),
+            quoteSqlIdentifier($entry['table']),
+            quoteSqlIdentifier($entry['acc_col'])
         );
-
-        if (DB_DRIVER !== 'sqlsrv') {
-            $sql = sprintf(
-                'SELECT `%s` AS balance FROM `%s` WHERE `%s` = :account LIMIT 1',
-                $entry['amt_col'],
-                $entry['table'],
-                $entry['acc_col']
-            );
-        }
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute([':account' => $accountId]);
